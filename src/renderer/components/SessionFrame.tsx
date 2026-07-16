@@ -31,6 +31,7 @@ export const SessionFrame = memo(function SessionFrame({ session, layout, mode, 
   const setRepresentation = useWorkspaceStore((state) => state.setRepresentation)
   const lastOutput = useActivityStore((state) => state.lastOutput[session.id])
   const lastActivity = useActivityStore((state) => state.lastActivity[session.id])
+  const agentActivity = useActivityStore((state) => state.agentActivity[session.id])
   const width = mode === 'terminal' ? layout.terminalWidth : layout.nodeWidth
   const height = mode === 'terminal' ? layout.terminalHeight : layout.nodeHeight
   const position = currentCardPosition(layout, mode)
@@ -84,6 +85,13 @@ export const SessionFrame = memo(function SessionFrame({ session, layout, mode, 
     updateSession(await window.numen.terminal.rename(session.id, title))
   }
 
+  const selectSession = () => {
+    setSelected(session.id)
+    if (session.status === 'attention') {
+      void window.numen.activity.acknowledge(session.id)
+    }
+  }
+
   return (
     <article
       className="session-frame"
@@ -91,7 +99,7 @@ export const SessionFrame = memo(function SessionFrame({ session, layout, mode, 
       data-status={session.status}
       data-representation={mode}
       style={{ left: position.x, top: position.y, width, height }}
-      onPointerDown={() => setSelected(session.id)}
+      onPointerDown={selectSession}
       onDoubleClick={() => {
         if (mode === 'node') setRepresentation('terminal')
       }}
@@ -109,14 +117,23 @@ export const SessionFrame = memo(function SessionFrame({ session, layout, mode, 
           </IconButton>
         </span>
       </div>
-      <TerminalSurface
-        sessionId={session.id}
-        label={session.title}
-        active={mode === 'terminal'}
-        selected={selected}
-        onSelect={setSelected}
-      />
-      {mode === 'node' && <NodeView session={session} lastOutput={lastOutput} lastActivity={lastActivity} />}
+      {mode === 'terminal' && (
+        <TerminalSurface
+          sessionId={session.id}
+          label={session.title}
+          active
+          selected={selected}
+          onSelect={() => setSelected(session.id)}
+        />
+      )}
+      {mode === 'node' && (
+        <NodeView
+          session={session}
+          lastOutput={agentActivity?.summary || lastOutput}
+          lastActivity={agentActivity?.occurredAt || lastActivity}
+          activityIsHook={Boolean(agentActivity)}
+        />
+      )}
       <div className="resize-handle" onPointerDown={startResize} />
     </article>
   )

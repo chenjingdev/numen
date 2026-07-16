@@ -4,7 +4,12 @@ import { CanvasWorkspace } from './components/CanvasWorkspace'
 import { Sidebar } from './components/Sidebar'
 import { basename } from './lib/path'
 import { startTerminalEvents, subscribeTerminalEvents } from './lib/terminalEvents'
-import { forgetTerminalActivity, queueTerminalActivity } from './store/activityStore'
+import {
+  applyAgentActivity,
+  forgetTerminalActivity,
+  hydrateAgentActivity,
+  queueTerminalActivity,
+} from './store/activityStore'
 import { useWorkspaceStore } from './store/workspaceStore'
 import { IconButton } from './ui/IconButton'
 
@@ -14,6 +19,7 @@ export default function App() {
   const representation = useWorkspaceStore((state) => state.representation)
   const syncSessions = useWorkspaceStore((state) => state.syncSessions)
   const addSession = useWorkspaceStore((state) => state.addSession)
+  const updateSession = useWorkspaceStore((state) => state.updateSession)
   const removeSession = useWorkspaceStore((state) => state.removeSession)
   const setWorkspaceCwd = useWorkspaceStore((state) => state.setWorkspaceCwd)
   const setRepresentation = useWorkspaceStore((state) => state.setRepresentation)
@@ -29,6 +35,22 @@ export default function App() {
       stopBridgeIfIdle()
     }
   }, [])
+
+  useEffect(() => {
+    const apply = (activity: Awaited<ReturnType<typeof window.numen.activity.list>>[number]) => {
+      applyAgentActivity(activity)
+      const session = useWorkspaceStore.getState().sessions.find((item) => item.id === activity.sessionId)
+      if (session && session.status !== 'exited') updateSession({ ...session, status: activity.status })
+    }
+    const stop = window.numen.activity.onEvent(apply)
+    void window.numen.activity.list().then((activities) => {
+      hydrateAgentActivity(activities)
+      for (const activity of activities) apply(activity)
+    }).catch(() => {
+      // Terminal availability remains independently visible if hooks are offline.
+    })
+    return stop
+  }, [updateSession])
 
   const refreshSessions = useCallback(async () => {
     try {
@@ -69,14 +91,10 @@ export default function App() {
   }, [setWorkspaceCwd])
 
   const terminate = useCallback(async (id: string) => {
-    const session = sessions.find((item) => item.id === id)
-    if (!session) return
-    const confirmed = window.confirm(
-      `“${session.title}” 세션과 그 안에서 실행 중인 프로세스를 종료할까요?\n\n캔버스에서만 치우려면 카드의 숨기기 버튼을 사용하세요.`,
-    )
-    if (!confirmed) return
+    if (!sessions.some((item) => item.id === id)) return
     try {
-      await window.numen.terminal.close(id)
+      const killed = await window.numen.terminal.close(id)
+      if (!killed) return
       removeSession(id)
       forgetTerminalActivity(id)
     } catch (reason) {
@@ -107,7 +125,7 @@ export default function App() {
     )
   }
 
-  const working = sessions.filter((session) => session.status === 'working').length
+  const alive = sessions.filter((session) => session.status !== 'exited').length
 
   return (
     <div className="app-shell">
@@ -118,7 +136,7 @@ export default function App() {
         </div>
         <div className="window-title">{workspaceCwd ? basename(workspaceCwd) : 'Spatial Workspace'}</div>
         <div className="titlebar-actions" data-no-drag>
-          {working > 0 && <span style={{ color: 'var(--text-muted)', fontSize: 10 }}>{working}개 실행 중</span>}
+          {alive > 0 && <span style={{ color: 'var(--text-muted)', fontSize: 10 }}>{alive}개 살아 있음</span>}
           <IconButton label="작업 폴더 열기" onClick={() => void openFolder()}>
             <FolderOpen size={15} />
           </IconButton>

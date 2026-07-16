@@ -6,32 +6,26 @@ import * as pty from 'node-pty'
 import type { IPty } from 'node-pty'
 import type {
   CreateTerminalOptions,
-  TerminalAttachResult,
-  TerminalDataEvent,
   TerminalSession,
 } from '../shared/contracts'
 
 const SESSION_PREFIX = 'numen-'
 const SESSION_ID = /^[a-z0-9-]{4,64}$/
 const TMUX_SERVER = 'numen'
-const OUTPUT_BATCH_MS = 16
-const MAX_BATCH_CHARS = 256_000
-
 interface AttachedClient {
   process: IPty
 }
 
-interface OutputBatch {
+export interface TerminalOutputChunk {
+  sessionId: string
   data: string
-  timer: ReturnType<typeof setTimeout>
 }
 
 export class TerminalBroker {
   private readonly clients = new Map<string, AttachedClient>()
-  private readonly outputBatches = new Map<string, OutputBatch>()
   private readonly tmuxPath: string | null
 
-  constructor(private readonly publish: (event: TerminalDataEvent) => void) {
+  constructor(private readonly publish: (event: TerminalOutputChunk) => void) {
     this.tmuxPath = resolveTmuxPath()
   }
 
@@ -87,9 +81,11 @@ export class TerminalBroker {
     let created = false
 
     try {
-      this.run(['new-session', '-d', '-s', name, '-c', cwd])
+      this.run(['new-session', '-d', '-s', name, '-c', cwd, '-e', `NUMEN_SESSION_ID=${id}`])
       created = true
       this.run(['set-window-option', '-t', name, 'remain-on-exit', 'on'])
+      this.run(['set-window-option', '-t', name, 'window-size', 'manual'])
+      this.run(['resize-window', '-t', name, '-x', '120', '-y', '34'])
       this.run(['set-option', '-t', name, 'status', 'off'])
       this.run(['set-option', '-t', name, '@numen_title', title])
       return this.describe(id)
@@ -104,17 +100,12 @@ export class TerminalBroker {
     }
   }
 
-  attach(id: string): TerminalAttachResult {
+  attach(id: string): TerminalSession {
     this.assertId(id)
     if (!this.sessionExists(id)) throw new Error('Terminal session no longer exists')
-
-    // A fresh tmux attach emits an authoritative full redraw, including cursor
-    // and alternate-screen state. Capture is only needed when the broker client
-    // already exists and a renderer view is being recreated.
-    const snapshot = this.clients.has(id) ? this.capture(id) : ''
     const session = this.describe(id)
     this.ensureClient(id)
-    return { session, snapshot }
+    return session
   }
 
   write(id: string, data: string): void {
@@ -129,6 +120,16 @@ export class TerminalBroker {
     const safeCols = Math.max(20, Math.min(500, Math.floor(cols)))
     const safeRows = Math.max(6, Math.min(240, Math.floor(rows)))
     this.ensureClient(id).process.resize(safeCols, safeRows)
+    this.run(['resize-window', '-t', sessionName(id), '-x', String(safeCols), '-y', String(safeRows)])
+  }
+
+  /** Drop Numen's viewer PTY without signaling the tmux-owned job. */
+  detach(id: string): void {
+    this.assertId(id)
+    const client = this.clients.get(id)
+    if (!client) return
+    this.clients.delete(id)
+    client.process.kill()
   }
 
   rename(id: string, title: string): TerminalSession {
@@ -146,7 +147,6 @@ export class TerminalBroker {
       this.clients.delete(id)
       client.process.kill()
     }
-    this.clearOutputBatch(id)
     const result = spawnSync(this.tmuxPath!, tmuxArgs(['kill-session', '-t', sessionName(id)]), {
       encoding: 'utf8',
       env: terminalEnvironment(),
@@ -159,10 +159,7 @@ export class TerminalBroker {
 
   /** Detach viewer clients. The dedicated tmux server and children survive. */
   detachAll(): void {
-    for (const batch of this.outputBatches.values()) clearTimeout(batch.timer)
-    this.outputBatches.clear()
-    for (const client of this.clients.values()) client.process.kill()
-    this.clients.clear()
+    for (const id of [...this.clients.keys()]) this.detach(id)
   }
 
   private describe(id: string): TerminalSession {
@@ -193,20 +190,12 @@ export class TerminalBroker {
     }
   }
 
-  private capture(id: string): string {
-    try {
-      const output = this.run(['capture-pane', '-ep', '-t', sessionName(id), '-S', '-1000'])
-      return output ? output.replace(/\n/g, '\r\n') : ''
-    } catch {
-      return ''
-    }
-  }
-
   private ensureClient(id: string): AttachedClient {
     const existing = this.clients.get(id)
     if (existing) return existing
     this.assertAvailable()
     if (!this.sessionExists(id)) throw new Error('Terminal session no longer exists')
+    this.run(['set-window-option', '-t', sessionName(id), 'window-size', 'manual'])
 
     const process = pty.spawn(this.tmuxPath!, tmuxArgs(['attach-session', '-t', sessionName(id)]), {
       name: 'xterm-256color',
@@ -218,51 +207,13 @@ export class TerminalBroker {
     const client: AttachedClient = { process }
     this.clients.set(id, client)
 
-    process.onData((data) => this.queueOutput(id, data))
+    process.onData((data) => this.publish({ sessionId: id, data }))
     process.onExit(() => {
       if (this.clients.get(id)?.process === process) this.clients.delete(id)
-      this.flushOutput(id)
       // No tight respawn loop. A renderer attach or input operation reconnects
       // on demand while the tmux-owned process continues independently.
     })
     return client
-  }
-
-  private queueOutput(id: string, data: string): void {
-    const existing = this.outputBatches.get(id)
-    if (data.length >= MAX_BATCH_CHARS) {
-      if (existing) this.flushOutput(id)
-      this.publish({ sessionId: id, data })
-      return
-    }
-    if (existing) {
-      if (existing.data.length + data.length > MAX_BATCH_CHARS) {
-        this.flushOutput(id)
-        this.queueOutput(id, data)
-      } else {
-        existing.data += data
-      }
-      return
-    }
-    const batch: OutputBatch = {
-      data,
-      timer: setTimeout(() => this.flushOutput(id), OUTPUT_BATCH_MS),
-    }
-    this.outputBatches.set(id, batch)
-  }
-
-  private flushOutput(id: string): void {
-    const batch = this.outputBatches.get(id)
-    if (!batch) return
-    clearTimeout(batch.timer)
-    this.outputBatches.delete(id)
-    if (batch.data) this.publish({ sessionId: id, data: batch.data })
-  }
-
-  private clearOutputBatch(id: string): void {
-    const batch = this.outputBatches.get(id)
-    if (batch) clearTimeout(batch.timer)
-    this.outputBatches.delete(id)
   }
 
   private sessionExists(id: string): boolean {

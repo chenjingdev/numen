@@ -24,7 +24,7 @@ export function Sidebar({ onCreateTerminal, onOpenFolder, onTerminate }: Sidebar
   const setSelected = useWorkspaceStore((state) => state.setSelected)
   const setHidden = useWorkspaceStore((state) => state.setHidden)
   const visible = sessions.filter((session) => !layouts[session.id]?.hidden)
-  const working = sessions.filter((session) => session.status === 'working').length
+  const alive = sessions.filter((session) => session.status !== 'exited').length
   const attention = sessions.filter((session) => session.status === 'attention').length
 
   return (
@@ -39,7 +39,7 @@ export function Sidebar({ onCreateTerminal, onOpenFolder, onTerminate }: Sidebar
 
       <div className="summary-strip">
         <div className="summary-card">
-          <div className="summary-value">{working}</div>
+          <div className="summary-value">{alive}</div>
           <div className="summary-label">살아 있음</div>
         </div>
         <div className="summary-card">
@@ -72,6 +72,7 @@ export function Sidebar({ onCreateTerminal, onOpenFolder, onTerminate }: Sidebar
                 onClick={() => {
                   if (hidden) setHidden(session.id, false)
                   setSelected(session.id)
+                  if (session.status === 'attention') void window.numen.activity.acknowledge(session.id)
                 }}
               >
                 <StatusDot status={session.status} />

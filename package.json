@@ -9,6 +9,7 @@
     "postinstall": "node scripts/ensure-node-pty-executable.mjs",
     "dev": "electron-vite dev",
     "build": "electron-vite build",
+    "hook": "node scripts/numen-hook.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "check": "bun run typecheck && bun run test && bun run build"
@@ -16,7 +17,9 @@
   "dependencies": {
     "@phosphor-icons/react": "^2.1.10",
     "@xterm/addon-fit": "^0.10.0",
+    "@xterm/addon-serialize": "0.13.0",
     "@xterm/addon-web-links": "^0.11.0",
+    "@xterm/headless": "5.5.0",
     "@xterm/xterm": "^5.5.0",
     "node-pty": "^1.0.0",
     "react": "^18.3.1",

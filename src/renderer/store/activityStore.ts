@@ -1,9 +1,11 @@
 import { create } from 'zustand'
+import type { AgentActivity } from '../../shared/contracts'
 import { lastMeaningfulLine } from '../lib/ansi'
 
 interface ActivityState {
   lastOutput: Record<string, string>
   lastActivity: Record<string, number>
+  agentActivity: Record<string, AgentActivity>
 }
 
 interface PendingActivity {
@@ -17,6 +19,7 @@ let flushTimer: ReturnType<typeof setTimeout> | null = null
 export const useActivityStore = create<ActivityState>(() => ({
   lastOutput: {},
   lastActivity: {},
+  agentActivity: {},
 }))
 
 /** Terminal output is transient and intentionally never touches localStorage. */
@@ -31,9 +34,26 @@ export function forgetTerminalActivity(id: string): void {
   useActivityStore.setState((state) => {
     const lastOutput = { ...state.lastOutput }
     const lastActivity = { ...state.lastActivity }
+    const agentActivity = { ...state.agentActivity }
     delete lastOutput[id]
     delete lastActivity[id]
-    return { lastOutput, lastActivity }
+    delete agentActivity[id]
+    return { lastOutput, lastActivity, agentActivity }
+  })
+}
+
+export function applyAgentActivity(activity: AgentActivity): void {
+  useActivityStore.setState((state) => ({
+    agentActivity: {
+      ...state.agentActivity,
+      [activity.sessionId]: activity,
+    },
+  }))
+}
+
+export function hydrateAgentActivity(activities: AgentActivity[]): void {
+  useActivityStore.setState({
+    agentActivity: Object.fromEntries(activities.map((activity) => [activity.sessionId, activity])),
   })
 }
 

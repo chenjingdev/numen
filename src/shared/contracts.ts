@@ -17,12 +17,60 @@ export interface CreateTerminalOptions {
 
 export interface TerminalAttachResult {
   session: TerminalSession
-  snapshot: string
+  baseline: TerminalBaseline
+}
+
+export interface TerminalGeometry {
+  cols: number
+  rows: number
+}
+
+export interface StreamCursor {
+  streamId: string
+  seq: number
 }
 
 export interface TerminalDataEvent {
   sessionId: string
+  streamId: string
+  seq: number
   data: string
+}
+
+export interface TerminalSnapshotBaseline {
+  kind: 'snapshot'
+  cursor: StreamCursor
+  geometry: TerminalGeometry
+  data: string
+}
+
+export interface TerminalReplayBaseline {
+  kind: 'replay'
+  cursor: StreamCursor
+  events: TerminalDataEvent[]
+}
+
+export type TerminalBaseline = TerminalSnapshotBaseline | TerminalReplayBaseline
+
+export interface TerminalResetEvent {
+  sessionIds: string[]
+  reason: 'runtime-restarted' | 'stream-changed' | 'sequence-gap' | 'replay-evicted'
+}
+
+export type AgentProvider = 'claude' | 'codex'
+export type AgentActivityKind = 'started' | 'working' | 'attention' | 'idle' | 'error'
+
+export interface AgentActivity {
+  version: 1
+  eventId: string
+  sessionId: string
+  provider: AgentProvider
+  eventName: string
+  kind: AgentActivityKind
+  status: Exclude<SessionStatus, 'exited'>
+  summary: string
+  occurredAt: number
+  sequence: number
 }
 
 export interface NumenBridge {
@@ -31,12 +79,23 @@ export interface NumenBridge {
     available: () => Promise<boolean>
     list: () => Promise<TerminalSession[]>
     create: (options?: CreateTerminalOptions) => Promise<TerminalSession>
-    attach: (sessionId: string) => Promise<TerminalAttachResult>
+    attach: (
+      sessionId: string,
+      geometry: TerminalGeometry,
+      cursor?: StreamCursor,
+    ) => Promise<TerminalAttachResult>
+    detach: (sessionId: string) => void
     write: (sessionId: string, data: string) => void
     resize: (sessionId: string, cols: number, rows: number) => void
     rename: (sessionId: string, title: string) => Promise<TerminalSession>
-    close: (sessionId: string) => Promise<void>
+    close: (sessionId: string) => Promise<boolean>
     onData: (listener: (event: TerminalDataEvent) => void) => () => void
+    onReset: (listener: (event: TerminalResetEvent) => void) => () => void
+  }
+  activity: {
+    list: () => Promise<AgentActivity[]>
+    acknowledge: (sessionId: string) => Promise<AgentActivity | null>
+    onEvent: (listener: (event: AgentActivity) => void) => () => void
   }
   dialog: {
     pickDirectory: () => Promise<string | null>
@@ -48,10 +107,15 @@ export const IPC = {
   terminalList: 'terminal:list',
   terminalCreate: 'terminal:create',
   terminalAttach: 'terminal:attach',
+  terminalDetach: 'terminal:detach',
   terminalWrite: 'terminal:write',
   terminalResize: 'terminal:resize',
   terminalRename: 'terminal:rename',
   terminalClose: 'terminal:close',
   terminalData: 'terminal:data',
+  terminalReset: 'terminal:reset',
+  activityList: 'activity:list',
+  activityAcknowledge: 'activity:acknowledge',
+  activityEvent: 'activity:event',
   pickDirectory: 'dialog:pick-directory',
 } as const
